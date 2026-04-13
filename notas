@@ -1,0 +1,376 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, onAuthStateChanged, signInAnonymously, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { 
+  Plus, 
+  Trash2, 
+  Lightbulb, 
+  FileText, 
+  Calendar as CalendarIcon,
+  ChevronLeft, 
+  ChevronRight,
+  Sparkles,
+  Heart,
+  Loader2,
+  CheckCircle,
+  Cloud
+} from 'lucide-react';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'content-planner-app';
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('ideas');
+  const [ideas, setIdeas] = useState([]);
+  const [newIdea, setNewIdea] = useState('');
+  const [script, setScript] = useState('');
+  const [publications, setPublications] = useState({});
+  const [currentDate, setCurrentDate] = useState(new Date());
+  const [selectedDate, setSelectedDate] = useState(null);
+  const [showModal, setShowModal] = useState(false);
+  const [pubInput, setPubInput] = useState('');
+  const [saveStatus, setSaveStatus] = useState('saved'); // 'saved', 'saving', 'error'
+
+  // --- Authentication ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth error:", error);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // --- Firestore Sync ---
+  useEffect(() => {
+    if (!user) return;
+
+    const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'settings', 'mainData');
+    const unsubscribe = onSnapshot(userDocRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.ideas) setIdeas(data.ideas);
+        if (data.script) setScript(data.script);
+        if (data.publications) setPublications(data.publications);
+      }
+    }, (error) => {
+      console.error("Firestore error:", error);
+    });
+
+    return () => unsubscribe();
+  }, [user]);
+
+  // --- Save Function ---
+  const saveData = useCallback(async (updates) => {
+    if (!user) return;
+    setSaveStatus('saving');
+    try {
+      const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'settings', 'mainData');
+      
+      // We use the current state values or the updates provided
+      const finalData = {
+        ideas: updates.ideas !== undefined ? updates.ideas : ideas,
+        script: updates.script !== undefined ? updates.script : script,
+        publications: updates.publications !== undefined ? updates.publications : publications,
+        lastUpdated: new Date().toISOString()
+      };
+
+      await setDoc(userDocRef, finalData, { merge: true });
+      setSaveStatus('saved');
+    } catch (error) {
+      console.error("Save error:", error);
+      setSaveStatus('error');
+    }
+  }, [user, ideas, script, publications]);
+
+  // --- Calendar Logic ---
+  const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
+  const getFirstDayOfMonth = (year, month) => new Date(year, month, 1).getDay();
+  const prevMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1));
+  const nextMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1));
+  const monthNames = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+
+  // --- Handlers ---
+  const addIdea = () => {
+    if (newIdea.trim()) {
+      const colors = ['bg-rose-100', 'bg-blue-100', 'bg-purple-100', 'bg-green-100', 'bg-yellow-100'];
+      const updatedIdeas = [{ id: Date.now(), text: newIdea, color: colors[Math.floor(Math.random() * colors.length)] }, ...ideas];
+      setIdeas(updatedIdeas);
+      setNewIdea('');
+      saveData({ ideas: updatedIdeas });
+    }
+  };
+
+  const deleteIdea = (id) => {
+    const updatedIdeas = ideas.filter(i => i.id !== id);
+    setIdeas(updatedIdeas);
+    saveData({ ideas: updatedIdeas });
+  };
+
+  const openDateModal = (day) => {
+    const dateKey = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    setSelectedDate(dateKey);
+    setShowModal(true);
+  };
+
+  const addPublication = () => {
+    if (pubInput.trim()) {
+      const updatedPubs = {
+        ...publications,
+        [selectedDate]: [...(publications[selectedDate] || []), pubInput]
+      };
+      setPublications(updatedPubs);
+      setPubInput('');
+      setShowModal(false);
+      saveData({ publications: updatedPubs });
+    }
+  };
+
+  const removePublication = (date, index) => {
+    const updatedList = [...publications[date]];
+    updatedList.splice(index, 1);
+    const updatedPubs = { ...publications, [date]: updatedList };
+    setPublications(updatedPubs);
+    saveData({ publications: updatedPubs });
+  };
+
+  // Debounce simple for the script editor
+  useEffect(() => {
+    if (activeTab !== 'script') return;
+    const timer = setTimeout(() => {
+      saveData({ script });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [script, activeTab, saveData]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#FDFCF0] flex items-center justify-center">
+        <Loader2 className="animate-spin text-indigo-400" size={48} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FDFCF0] text-slate-700 font-sans p-4 md:p-8">
+      <div className="max-w-6xl mx-auto">
+        
+        {/* Header with Save Status */}
+        <header className="mb-10 text-center relative">
+          <div className="absolute right-0 top-0 flex items-center gap-2 text-xs font-medium text-slate-400 bg-white px-3 py-1.5 rounded-full shadow-sm border border-slate-100">
+            {saveStatus === 'saving' ? (
+              <><Loader2 size={12} className="animate-spin" /> Guardando...</>
+            ) : saveStatus === 'error' ? (
+              <span className="text-rose-400">Error al guardar</span>
+            ) : (
+              <><CheckCircle size={12} className="text-emerald-400" /> Sincronizado</>
+            )}
+          </div>
+          <div className="flex justify-center items-center gap-2 mb-1 pt-4 md:pt-0">
+            <Sparkles className="text-pink-400" size={24} />
+            <h1 className="text-4xl font-extrabold tracking-tight text-indigo-900">Creative Studio</h1>
+            <Heart className="text-rose-400" size={24} />
+          </div>
+          <p className="text-indigo-400 font-medium">Tus ideas se guardan automáticamente en tu cuenta.</p>
+        </header>
+
+        {/* Navigation */}
+        <nav className="flex justify-center gap-3 mb-10 overflow-x-auto pb-2 no-scrollbar">
+          {[
+            { id: 'ideas', icon: <Lightbulb size={20} />, label: 'Ideas', activeClass: 'bg-yellow-100 text-yellow-700 border-yellow-200' },
+            { id: 'script', icon: <FileText size={20} />, label: 'Guiones', activeClass: 'bg-rose-100 text-rose-700 border-rose-200' },
+            { id: 'calendar', icon: <CalendarIcon size={20} />, label: 'Calendario', activeClass: 'bg-indigo-100 text-indigo-700 border-indigo-200' }
+          ].map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-2 px-6 py-3 rounded-2xl border-2 transition-all duration-300 font-semibold whitespace-nowrap ${
+                activeTab === tab.id 
+                ? `${tab.activeClass} scale-105 shadow-md` 
+                : 'bg-white border-transparent text-slate-400 hover:bg-slate-50'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {/* Main Content Area */}
+        <main className="bg-white border-4 border-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.1)] rounded-[2.5rem] p-6 md:p-10 min-h-[550px]">
+          
+          {/* TAB: IDEAS */}
+          {activeTab === 'ideas' && (
+            <div className="space-y-8 animate-in fade-in duration-500">
+              <div className="flex gap-3 bg-slate-50 p-2 rounded-3xl border border-slate-100 shadow-inner">
+                <input 
+                  type="text" 
+                  value={newIdea}
+                  onChange={(e) => setNewIdea(e.target.value)}
+                  placeholder="Escribe una idea brillante..."
+                  className="flex-1 bg-transparent px-6 py-3 focus:outline-none font-medium"
+                  onKeyPress={(e) => e.key === 'Enter' && addIdea()}
+                />
+                <button onClick={addIdea} className="bg-indigo-400 hover:bg-indigo-500 text-white p-4 rounded-2xl transition-all shadow-lg shadow-indigo-200">
+                  <Plus />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {ideas.map(idea => (
+                  <div key={idea.id} className={`${idea.color} border-2 border-white p-6 rounded-[2rem] shadow-sm flex flex-col justify-between group hover:rotate-1 transition-transform`}>
+                    <p className="text-slate-700 leading-relaxed font-medium">{idea.text}</p>
+                    <button onClick={() => deleteIdea(idea.id)} className="self-end mt-4 text-slate-400 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100">
+                      <Trash2 size={18} />
+                    </button>
+                  </div>
+                ))}
+                {ideas.length === 0 && (
+                  <div className="col-span-full py-20 text-center text-slate-300 space-y-2">
+                    <Cloud className="mx-auto opacity-20" size={48} />
+                    <p className="italic">Aún no tienes ideas guardadas. ¡Empieza a crear!</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: SCRIPT */}
+          {activeTab === 'script' && (
+            <div className="h-full flex flex-col space-y-6 animate-in slide-in-from-bottom-4">
+              <div className="flex justify-between items-center">
+                <h2 className="text-2xl font-bold text-slate-800">Editor de Guion</h2>
+                <div className="text-[10px] uppercase tracking-wider font-bold text-slate-300">Auto-guardado habilitado</div>
+              </div>
+              <textarea 
+                value={script}
+                onChange={(e) => setScript(e.target.value)}
+                placeholder="Escribe tu historia aquí..."
+                className="w-full h-[450px] bg-[#FAF9F6] border-2 border-slate-100 rounded-[2rem] p-8 font-sans text-slate-600 focus:outline-none focus:border-rose-200 focus:ring-4 focus:ring-rose-50 transition-all resize-none shadow-inner text-lg"
+              />
+            </div>
+          )}
+
+          {/* TAB: CALENDAR */}
+          {activeTab === 'calendar' && (
+            <div className="space-y-6 animate-in zoom-in-95">
+              <div className="flex items-center justify-between">
+                <h2 className="text-3xl font-black text-indigo-900 capitalize">{monthNames[currentDate.getMonth()]} {currentDate.getFullYear()}</h2>
+                <div className="flex gap-2">
+                  <button onClick={prevMonth} className="p-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-500 rounded-2xl border border-indigo-100"><ChevronLeft /></button>
+                  <button onClick={nextMonth} className="p-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-500 rounded-2xl border border-indigo-100"><ChevronRight /></button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-3">
+                {['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => (
+                  <div key={d} className="py-2 text-center text-xs font-bold text-indigo-300 uppercase tracking-widest">{d}</div>
+                ))}
+                
+                {Array.from({ length: getFirstDayOfMonth(currentDate.getFullYear(), currentDate.getMonth()) }).map((_, i) => (
+                  <div key={`empty-${i}`} className="h-28 rounded-2xl bg-slate-50/30"></div>
+                ))}
+
+                {Array.from({ length: getDaysInMonth(currentDate.getFullYear(), currentDate.getMonth()) }).map((_, i) => {
+                  const day = i + 1;
+                  const dateKey = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                  const dayPubs = publications[dateKey] || [];
+                  const hasPubs = dayPubs.length > 0;
+                  const isToday = new Date().toDateString() === new Date(currentDate.getFullYear(), currentDate.getMonth(), day).toDateString();
+                  
+                  return (
+                    <div 
+                      key={day} 
+                      onClick={() => openDateModal(day)}
+                      className={`h-28 md:h-36 p-3 rounded-2xl border-2 cursor-pointer transition-all relative overflow-hidden group ${
+                        hasPubs 
+                          ? 'bg-indigo-50 border-indigo-200 shadow-sm hover:scale-[1.02]' 
+                          : isToday ? 'bg-rose-50 border-rose-100' : 'bg-white border-slate-50 hover:border-indigo-50'
+                      }`}
+                    >
+                      <span className={`text-sm font-bold ${hasPubs ? 'text-indigo-600' : isToday ? 'text-rose-500' : 'text-slate-400'}`}>{day}</span>
+                      <div className="mt-2 space-y-1">
+                        {dayPubs.slice(0, 2).map((p, idx) => (
+                          <div key={idx} className="bg-white border border-indigo-100 text-[10px] py-0.5 px-2 rounded truncate text-indigo-500 font-bold">
+                            {p}
+                          </div>
+                        ))}
+                        {dayPubs.length > 2 && <div className="text-[9px] text-indigo-400 font-bold pl-1">+{dayPubs.length - 2} más</div>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+        </main>
+
+        {/* Modal */}
+        {showModal && (
+          <div className="fixed inset-0 bg-indigo-900/10 backdrop-blur-md flex items-center justify-center p-4 z-50">
+            <div className="bg-white border-4 border-indigo-50 rounded-[2.5rem] p-8 w-full max-w-md shadow-2xl animate-in zoom-in duration-300">
+              <h3 className="text-2xl font-bold text-indigo-900 mb-2">Programar Fecha</h3>
+              <p className="text-indigo-400 text-sm mb-6 font-medium">{selectedDate}</p>
+              
+              <div className="space-y-3 mb-8 max-h-48 overflow-y-auto pr-2 custom-scrollbar">
+                {(publications[selectedDate] || []).length === 0 && (
+                  <p className="text-center text-slate-300 py-4 italic">No hay nada planeado para hoy.</p>
+                )}
+                {(publications[selectedDate] || []).map((p, i) => (
+                  <div key={i} className="flex justify-between items-center bg-indigo-50 p-4 rounded-2xl border border-indigo-100">
+                    <span className="text-indigo-700 font-semibold">{p}</span>
+                    <button onClick={() => removePublication(selectedDate, i)} className="text-rose-300 hover:text-rose-500">
+                      <Trash2 size={18} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-col gap-4">
+                <input 
+                  type="text" 
+                  value={pubInput}
+                  onChange={(e) => setPubInput(e.target.value)}
+                  placeholder="Título del contenido..."
+                  className="bg-slate-50 border-2 border-slate-100 rounded-2xl px-5 py-3 focus:outline-none focus:border-indigo-200"
+                  autoFocus
+                />
+                <div className="flex gap-3">
+                  <button onClick={addPublication} className="flex-[2] bg-indigo-400 text-white py-3 rounded-2xl font-bold hover:bg-indigo-500 shadow-lg shadow-indigo-100 transition-all">Programar</button>
+                  <button onClick={() => setShowModal(false)} className="flex-1 bg-slate-100 text-slate-500 py-3 rounded-2xl font-bold hover:bg-slate-200 transition-all">Cerrar</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <style dangerouslySetInnerHTML={{ __html: `
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #E0E7FF; border-radius: 10px; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      `}} />
+    </div>
+  );
+};
+
+export default App;
